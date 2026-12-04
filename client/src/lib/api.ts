@@ -647,6 +647,46 @@ export async function fetchExecutionDocuments(
   });
 }
 
+/**
+ * Metadata-only transport receipt rows (transport_receipt / transport /
+ * transport_invoice) for the given estimates. Used by register-level derived
+ * status badges; never signs storage URLs.
+ */
+export async function fetchTransportReceiptDocsForEstimates(
+  token: string | null,
+  estimateIds: number[]
+): Promise<any[]> {
+  if (estimateIds.length === 0) return [];
+  const isTransportType = (t: any) =>
+    ["transport_receipt", "transport", "transport_invoice"].includes(String(t || "").trim().toLowerCase());
+  if (!isBoltMode) {
+    const chunks: any[][] = await Promise.all(
+      Array.from({ length: Math.ceil(estimateIds.length / 6) }, (_, i) =>
+        (async () => {
+          const id = estimateIds.slice(i * 6, i * 6 + 6);
+          const rows = await Promise.all(
+            id.map(eid =>
+              apiFetch(`/api/operations/execution-documents?estimateId=${eid}`, token)
+                .then(res => (res.ok ? res.json() : []))
+                .catch(() => [])
+            )
+          );
+          return rows.flat();
+        })()
+      )
+    );
+    return chunks.flat().filter((d: any) => isTransportType(d?.documentType || d?.document_type));
+  }
+  const companyId = getActiveCompanyId();
+  const rows = await sbSelect<any>("execution_documents", (q) =>
+    q.select("id, estimate_id, store_id, store_code, document_type, status, metadata")
+      .eq("status", "active")
+      .eq("company_id", companyId)
+      .in("estimate_id", estimateIds)
+  );
+  return (rows || []).filter((d: any) => isTransportType(d?.documentType || d?.document_type));
+}
+
 export async function fetchExecutionStores(
   token: string | null,
   estimateId?: number

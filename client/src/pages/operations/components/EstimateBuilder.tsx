@@ -2,7 +2,7 @@ import React from "react";
 import { Pager, usePagedList } from "@/components/Pager";
 import { createPortal } from "react-dom";
 import { Link } from "wouter";
-import { AlertTriangle, Archive, Building2, Check, CheckCircle2, CheckSquare, ChevronDown, ChevronRight, ClipboardPaste, Copy, CreditCard as Edit3, Download, Eye, FilePlus2, FileSpreadsheet, FileText, FileUp, Filter, FolderOpen, History, Loader2, MoreHorizontal, MoveDown, MoveUp, Pencil, Plus, Printer, Receipt, Redo2, Search, Square, Trash, Undo2, X } from "lucide-react";
+import { AlertTriangle, Archive, Building2, Check, CheckCircle2, CheckSquare, ChevronDown, ChevronRight, ClipboardPaste, Clock, Copy, CreditCard as Edit3, Download, Eye, FilePlus2, FileSpreadsheet, FileText, FileUp, Filter, FolderOpen, History, Loader2, MoreHorizontal, MoveDown, MoveUp, Pencil, Plus, Printer, Receipt, Redo2, Search, Square, Trash, Undo2, X } from "lucide-react";
 import { displayFormatLabel, isAblblFormat, normalizeDisplayName, normalizeFormatMode, normalizeGstinPan } from "../../../../../shared/textFormat";
 import { getEstimateFormatProfile, isRetailSingleStoreFormat, isMultiStoreFormat, resolveCustomerFormatProfile } from "../../../../../shared/estimateProfiles";
 import { formatProductDetails, sameDisplayText } from "../../../../../shared/productDetails";
@@ -11,13 +11,17 @@ import ProductForm, { type ProductFormValue, emptyProductFormValue } from "./Pro
 import { categoryKey, normalizeCategoryLabel } from "./CategoryAutocomplete";
 import ClientForm, { type ClientFormValue, emptyClientFormValue } from "./ClientForm";
 import { isBoltMode } from "../../../lib/supabase";
-import { fetchEstimateItems, masterDataSave, openExecutionDocument, submitEstimate, unarchiveEstimate } from "../../../lib/api";
+import { fetchEstimateItems, fetchEstimateItemsBatch, fetchTransportReceiptDocsForEstimates, masterDataSave, openExecutionDocument, submitEstimate, unarchiveEstimate } from "../../../lib/api";
 import { exportEstimateToExcel } from "../utils/exportHelpers";
 import StoreWiseInvoiceModal from "./StoreWiseInvoiceModal";
 import { BulkEstimatePdfRunner } from "./BulkEstimatePdfRunner";
 import { EstimateRevisionsModal } from "./EstimateRevisionsModal";
 import { CopyToStoresModal } from "./CopyToStoresModal";
 import { validateAbfrlEstimateCharges, type AbfrlChargeValidationResult } from "../utils/abfrlValidation";
+import { getEstimateScopedStores } from "../../../../../shared/storeScoping";
+import { evaluateInvoiceReadiness } from "../../../../../shared/invoiceReadiness";
+import { evaluateTransportCompliance } from "../../../../../shared/transportCompliance";
+import { getCombinedReadinessDisplay } from "../../../../../shared/combinedReadiness";
 
 // ─── Create Product Drawer ───────────────────────────────────────────────────
 // Renders as a fixed right-side panel (pointer-events passthrough backdrop so
@@ -1122,6 +1126,47 @@ const EstimateBuilder: React.FC<EstimateBuilderProps> = (props) => {
   const setWorkflowFilter = propSetWorkflowFilter || setLocalWorkflowFilter;
   const [pageSize, setPageSize] = React.useState<number>(200);
 
+  // Combined Invoice + Transport readiness: lazily hydrate the extra data the
+  // two shared evaluators need (saved estimate items + transport receipt
+  // documents) for invoice-ready ABLBL rows only, so the rest of the register
+  // pays nothing.
+  const [transportDataByEstimate, setTransportDataByEstimate] = React.useState<Record<number, { items: any[]; transportDocs: any[] }>>({});
+  const combinedReadinessTargetIds = React.useMemo(() => {
+    const ids = estimates
+      .filter((e: any) => e.status === "invoice_ready" && isAblblFormat(e.clientFormat))
+      .map((e: any) => Number(e.id));
+    return ids.length ? ids.join(",") : "";
+  }, [estimates]);
+  React.useEffect(() => {
+    if (!combinedReadinessTargetIds) return;
+    const ids = combinedReadinessTargetIds.split(",").map(Number);
+    const missing = ids.filter(id => !transportDataByEstimate[id]);
+    if (!missing.length) return;
+    let cancelled = false;
+    Promise.all([
+      fetchEstimateItemsBatch(token ?? null, missing),
+      fetchTransportReceiptDocsForEstimates(token ?? null, missing),
+    ]).then(([itemsByEst, transportDocs]) => {
+      if (cancelled) return;
+      setTransportDataByEstimate(prev => {
+        const next = { ...prev };
+        for (const id of missing) {
+          next[id] = { items: itemsByEst[id] || [], transportDocs: transportDocs.filter((d: any) => Number(d.estimateId || d.estimate_id) === id) };
+        }
+        return next;
+      });
+    }).catch(err => console.warn("Combined readiness data load failed:", err));
+    return () => { cancelled = true; };
+  }, [combinedReadinessTargetIds, token, transportDataByEstimate]);
+
+  const getCombinedReadinessForEstimate = React.useCallback((e: any) => {
+    const hydrated = transportDataByEstimate[Number(e.id)];
+    if (!hydrated) return null;
+    const scoped = getEstimateScopedStores(e, hydrated.items, stores || [], challans || []);
+    const transport = evaluateTransportCompliance(e, hydrated.items, hydrated.transportDocs, scoped);
+    return getCombinedReadinessDisplay(true, transport);
+  }, [transportDataByEstimate, stores, challans]);
+
   // Register pagination at the render layer. Full lists are loaded;
   // DOM rows are paged, and filtering/search applies across the full dataset.
   const estimateListFiltered = React.useMemo(() => estimates.filter((e: any) => {
@@ -2212,10 +2257,26 @@ const EstimateBuilder: React.FC<EstimateBuilderProps> = (props) => {
                             </td>
 	                            <td className="px-3 py-2">
                               {e.status === "invoice_ready" ? (
-                                <span className="px-1.5 py-0.5 rounded text-[9px] uppercase font-black tracking-wide border bg-emerald-50 text-emerald-700 border-emerald-200 inline-flex items-center gap-1">
-                                  <CheckCircle2 className="w-2.5 h-2.5 text-emerald-600" />
-                                  Invoice Ready
-                                </span>
+                                (() => {
+                                  const combined = getCombinedReadinessForEstimate(e);
+                                  if (combined?.tone === "amber") {
+                                    return (
+                                      <span
+                                        className="px-1.5 py-0.5 rounded text-[9px] uppercase font-black tracking-wide border bg-amber-50 text-amber-700 border-amber-200 inline-flex items-center gap-1"
+                                        title={`Transport receipts pending for ${combined.pendingCount} of ${combined.totalRequired} outstation stores`}
+                                      >
+                                        <Clock className="w-2.5 h-2.5 text-amber-600" />
+                                        Inv Ready · TP Pending
+                                      </span>
+                                    );
+                                  }
+                                  return (
+                                    <span className="px-1.5 py-0.5 rounded text-[9px] uppercase font-black tracking-wide border bg-emerald-50 text-emerald-700 border-emerald-200 inline-flex items-center gap-1">
+                                      <CheckCircle2 className="w-2.5 h-2.5 text-emerald-600" />
+                                      Invoice Ready
+                                    </span>
+                                  );
+                                })()
                               ) : (
                                 <span className={`px-1.5 py-0.5 rounded text-[9px] uppercase font-black tracking-wide border ${
                                   e.status === "approved" || e.status === "po_received"

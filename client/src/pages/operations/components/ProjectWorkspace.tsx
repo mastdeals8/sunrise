@@ -8,6 +8,7 @@ import ProjectUploadModal, { type UploadMode } from "./ProjectUploadModal";
 import { isAblblFormat } from "../../../../../shared/textFormat";
 import { getEstimateScopedStores } from "@shared/storeScoping";
 import { evaluateTransportCompliance, isVerifiedTransportInvoice, type StoreTransportRequirement } from "../../../../../shared/transportCompliance";
+import { getCombinedReadinessDisplay } from "../../../../../shared/combinedReadiness";
 import { orderedStoreKeysFromGrouping } from "../utils/estimateOrdering";
 import { evaluateInvoiceReadinessFromStoreRows, type InvoiceReadinessResult, type InvoicePacketRequirements, DEFAULT_INVOICE_PACKET_REQUIREMENTS, resolveInvoicePacketRequirements } from "@shared/invoiceReadiness";
 
@@ -2614,6 +2615,25 @@ const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     return evaluateInvoiceReadinessFromStoreRows(estimate, data.stores, packetRequirements);
   }, [estimate, data?.stores, packetRequirements]);
 
+  // Derived Invoice + Transport display status. Purely computed from the
+  // already-loaded execution documents — no persisted status changes.
+  const transportCompliance = React.useMemo(() => {
+    if (!estimate || !data) return null;
+    const docs = data.allExecutionDocuments?.length
+      ? data.allExecutionDocuments
+      : data.projectDocuments || [];
+    return evaluateTransportCompliance(
+      estimate,
+      data.items || [],
+      docs,
+      getEstimateScopedStores(estimate, data.items || [], masterStores, data.challans || []),
+    );
+  }, [estimate, data, masterStores]);
+
+  const combinedReadiness = invoiceReadiness
+    ? getCombinedReadinessDisplay(invoiceReadiness.isInvoiceReady, transportCompliance)
+    : null;
+
   // Automatically sync estimate workflow status between PO RECEIVED and INVOICE READY
   React.useEffect(() => {
     if (!invoiceReadiness || !invoiceReadiness.hasPo || !estimate?.id) return;
@@ -2674,7 +2694,15 @@ const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
           <div>
             <div className="flex items-center gap-2 flex-wrap">
               <span className="font-mono font-black text-orange-700 text-lg">{estimate.estimateNumber}</span>
-              {invoiceReadiness?.isInvoiceReady ? (
+              {combinedReadiness && combinedReadiness.tone === "amber" ? (
+                <span
+                  className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-black bg-amber-50 text-amber-700 border border-amber-300 ring-1 ring-amber-600/20"
+                  title={`Transport receipts pending for ${combinedReadiness.pendingCount} of ${combinedReadiness.totalRequired} outstation stores`}
+                >
+                  <Clock className="w-3.5 h-3.5 text-amber-600" />
+                  INV READY · TP PENDING
+                </span>
+              ) : invoiceReadiness?.isInvoiceReady ? (
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-black bg-emerald-50 text-emerald-700 border border-emerald-300 ring-1 ring-emerald-600/20">
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
                   INVOICE READY
