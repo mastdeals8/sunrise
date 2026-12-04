@@ -10,7 +10,7 @@ import InvoiceDocument from "../components/InvoiceDocument";
 import InvoiceSummaryDocument, { copyInvoiceSummaryToClipboard } from "../components/InvoiceSummaryDocument";
 import type { Client, Product, Store } from "./operations/types";
 import { isBoltMode } from "../lib/supabase";
-import { fetchInvoices, fetchCompanySettings, fetchEstimateById, fetchEstimateItems, fetchDeliveryChallansForEstimate, fetchPaymentsForInvoice, fetchClients, fetchStores, fetchProducts, fetchExecutionDocuments, fetchExecutionStores, getExecutionDocumentSignedUrl, openExecutionDocument, fetchInvoiceById, registerExecutionDocument, uploadToStorage, updateExecutionDocumentMetadata, fetchInvoicePacketRequirements, fetchBrands, isWccDeliveryChallan } from "../lib/api";
+import { fetchInvoices, fetchCompanySettings, fetchEstimateById, fetchEstimateItems, fetchDeliveryChallansForEstimate, fetchPaymentsForInvoice, fetchClients, fetchStores, fetchProducts, fetchExecutionDocuments, fetchExecutionStores, getExecutionDocumentSignedUrl, openExecutionDocument, fetchInvoiceById, registerExecutionDocument, uploadToStorage, updateExecutionDocumentMetadata, fetchInvoicePacketRequirements, fetchBrands, isWccDeliveryChallan, submitEstimate } from "../lib/api";
 import { evaluateTransportCompliance, isVerifiedTransportInvoice, type TransportComplianceSummary } from "../../../shared/transportCompliance";
 import type { ScopedStore } from "@shared/storeScoping";
 import {
@@ -182,6 +182,36 @@ const InvoicePacketPage: React.FC = () => {
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [viewerModal]);
+
+  const [submitStatus, setSubmitStatus] = useState<string>("");
+  const [submittingEstimate, setSubmittingEstimate] = useState(false);
+
+  // Reuses the exact same submission flow as the Estimate Summary's purple
+  // "Submitted" button (EstimatePreview.handleMarkEstimateSubmitted →
+  // api.submitEstimate). Marks the LINKED ESTIMATE archived/submitted — the
+  // invoice record itself is not changed here.
+  const handleMarkEstimateSubmitted = async () => {
+    const est = packet?.estimate;
+    if (!est || submittingEstimate) return;
+    const currentStatus = String(est.status || "").toLowerCase();
+    if (currentStatus === "archived" || currentStatus === "submitted") return;
+    if (!confirm("Have you downloaded and emailed this invoice packet to the customer?")) return;
+    setSubmittingEstimate(true);
+    setSubmitStatus("");
+    try {
+      await submitEstimate(token, est.id);
+      setPacket(prev => prev?.estimate ? { ...prev, estimate: { ...prev.estimate, status: "archived" } } : prev);
+      setSubmitStatus("Submitted ✓");
+      window.setTimeout(() => setSubmitStatus(""), 4000);
+      // Re-fetch the invoice list so the Estimate Register / Invoice lists
+      // reflect the new status without a manual page reload.
+      fetchInvoices(token).then(invs => setInvoices(invs as Invoice[])).catch(() => {});
+    } catch (err: any) {
+      alert(err?.message || "Failed to mark estimate as submitted");
+    } finally {
+      setSubmittingEstimate(false);
+    }
+  };
 
   const handleCopySummary = async () => {
     if (!packet) return;
@@ -1293,6 +1323,51 @@ const dataUrlToBytes = (dataUrl: string): Uint8Array => {
                     >
                       <FileDown className="w-3 h-3" /> Invoice PDF
                     </button>
+                  </div>
+                </div>
+                <div className="flex items-center justify-between pt-1.5 border-t border-slate-200">
+                  <span className="font-bold text-xs text-slate-700">Submission</span>
+                  <div className="flex items-center gap-1.5">
+                    {submitStatus && <span className="text-[11px] font-bold text-emerald-700">{submitStatus}</span>}
+                    {(() => {
+                      const est = packet?.estimate;
+                      const estStatus = String(est?.status || "").toLowerCase();
+                      const alreadySubmitted = estStatus === "archived" || estStatus === "submitted";
+                      if (!est) {
+                        return (
+                          <button
+                            type="button"
+                            disabled
+                            title="No estimate is linked to this invoice, so there is nothing to mark as submitted."
+                            className="flex items-center gap-1 px-2.5 py-1 rounded bg-slate-200 text-slate-400 text-xs font-semibold cursor-not-allowed"
+                          >
+                            <CheckCircle2 className="w-3 h-3" /> Mark as Submitted
+                          </button>
+                        );
+                      }
+                      if (alreadySubmitted) {
+                        return (
+                          <span
+                            title={`Estimate ${est.estimateNumber || ""} is already submitted`}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-purple-700 text-white text-xs font-bold shadow-sm"
+                          >
+                            <CheckCircle2 className="w-3 h-3" /> Submitted
+                          </span>
+                        );
+                      }
+                      return (
+                        <button
+                          type="button"
+                          onClick={handleMarkEstimateSubmitted}
+                          disabled={submittingEstimate}
+                          title={`Mark estimate ${est.estimateNumber || ""} as Submitted`}
+                          className="flex items-center gap-1 px-2.5 py-1 rounded bg-purple-700 hover:bg-purple-600 disabled:opacity-60 text-white text-xs font-semibold transition shadow-sm"
+                        >
+                          {submittingEstimate ? <Loader2 className="w-3 h-3 animate-spin" /> : <CheckCircle2 className="w-3 h-3" />}
+                          {submittingEstimate ? "Submitting…" : "Mark as Submitted"}
+                        </button>
+                      );
+                    })()}
                   </div>
                 </div>
                 <div className="flex items-center justify-between pt-1.5 border-t border-slate-200">
