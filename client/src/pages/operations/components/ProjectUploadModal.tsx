@@ -11,6 +11,7 @@ import { uploadToStorage, registerExecutionDocument, getActiveCompanyId } from "
 export type UploadMode = "photo" | "signed_wcc";
 
 interface ModalStore {
+  storeId?: number | null;
   storeCode: string;
   storeName: string | null;
 }
@@ -18,7 +19,7 @@ interface ModalStore {
 interface PendingFile {
   key: string;
   file: File;
-  storeCode: string;
+  storeKey: string;
   photoType: string;
   preview: string | null; // object URL for images
 }
@@ -55,13 +56,25 @@ const makePreview = (f: File): string | null => {
   try { return URL.createObjectURL(f); } catch { return null; }
 };
 
+// A store's code can be NULL in the database; an option value of "" would
+// collide with the placeholder, so fall back to the store's database id.
+const storeOptionKey = (s: ModalStore): string =>
+  s.storeCode || (s.storeId != null ? `id:${s.storeId}` : "");
+
+const storeOptionLabel = (s: ModalStore): string => {
+  if (s.storeName && s.storeCode) return `${s.storeName} (${s.storeCode})`;
+  return s.storeName || s.storeCode || `Store ${s.storeId ?? ""}`;
+};
+
 // ── Component ─────────────────────────────────────────────────────────────────
 
 const ProjectUploadModal: React.FC<Props> = ({
   mode, estimateId, stores, token, onClose, onSuccess, companyId,
 }) => {
   const [pending, setPending] = React.useState<PendingFile[]>([]);
-  const [defaultStore, setDefaultStore] = React.useState(stores[0]?.storeCode ?? "");
+  const [defaultStore, setDefaultStore] = React.useState(
+    stores.length === 1 ? storeOptionKey(stores[0]) : ""
+  );
   const [defaultPhotoType, setDefaultPhotoType] = React.useState("Installation");
   const [dragOver, setDragOver] = React.useState(false);
   const [uploading, setUploading] = React.useState(false);
@@ -84,7 +97,7 @@ const ProjectUploadModal: React.FC<Props> = ({
       ...files.map(f => ({
         key: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
         file: f,
-        storeCode: defaultStore,
+        storeKey: defaultStore,
         photoType: defaultPhotoType,
         preview: makePreview(f),
       })),
@@ -125,7 +138,7 @@ const ProjectUploadModal: React.FC<Props> = ({
     addFiles(Array.from(e.dataTransfer.files));
   };
 
-  const canUpload = pending.length > 0 && pending.every(p => p.storeCode.trim() !== "");
+  const canUpload = pending.length > 0 && pending.every(p => p.storeKey !== "");
 
   const uploadAll = async () => {
     if (!canUpload) {
@@ -145,7 +158,8 @@ const ProjectUploadModal: React.FC<Props> = ({
           // Upload directly to Supabase Storage
           const ext = p.file.name.split(".").pop() ?? "bin";
           const safeName = p.file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
-          const storagePath = `estimate-${estimateId}/${p.storeCode}/${Date.now()}-${safeName}`;
+          const pathSegment = p.storeKey.replace(/[^a-zA-Z0-9_-]/g, "-");
+          const storagePath = `estimate-${estimateId}/${pathSegment}/${Date.now()}-${safeName}`;
           const { storagePath: saved } = await uploadToStorage(
             "execution-documents",
             storagePath,
@@ -170,17 +184,22 @@ const ProjectUploadModal: React.FC<Props> = ({
           fileName = data.fileName || p.file.name;
         }
 
-        // Register document in DB
+        // Register document in DB — carry the real store code plus the store
+        // id in metadata (store-matching helpers read metadata.storeId).
+        const store = stores.find(s => storeOptionKey(s) === p.storeKey);
         await registerExecutionDocument(token, {
           estimateId,
-          storeCode: p.storeCode,
+          storeCode: store?.storeCode ?? "",
           documentType: mode,
           filePath,
           originalFileName: fileName,
           mimeType: p.file.type || null,
           fileSize: p.file.size || null,
           uploadedVia: "project_workspace",
-          metadata: mode === "photo" ? { photoType: p.photoType } : {},
+          metadata: {
+            ...(store?.storeId != null ? { storeId: store.storeId } : {}),
+            ...(mode === "photo" ? { photoType: p.photoType } : {}),
+          },
           companyId: companyId || getActiveCompanyId(),
         });
       } catch (err: any) {
@@ -235,9 +254,9 @@ const ProjectUploadModal: React.FC<Props> = ({
                 className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs font-medium text-slate-700 focus:outline-none focus:border-orange-400 bg-white"
               >
                 <option value="">— Select Store —</option>
-                {stores.map(s => (
-                  <option key={s.storeCode} value={s.storeCode}>
-                    {s.storeName ? `${s.storeName} (${s.storeCode})` : s.storeCode}
+                {stores.map((s, i) => (
+                  <option key={storeOptionKey(s) || `idx-${i}`} value={storeOptionKey(s)}>
+                    {storeOptionLabel(s)}
                   </option>
                 ))}
               </select>
@@ -323,14 +342,14 @@ const ProjectUploadModal: React.FC<Props> = ({
                       <div>
                         <label className="block text-[10px] font-bold text-slate-400 mb-0.5">Store</label>
                         <select
-                          value={p.storeCode}
-                          onChange={e => updateFile(p.key, { storeCode: e.target.value })}
-                          className={`w-full border rounded-lg px-2 py-1.5 text-xs font-medium focus:outline-none focus:border-orange-400 bg-white ${!p.storeCode ? "border-red-300 text-red-500" : "border-slate-200 text-slate-700"}`}
+                          value={p.storeKey}
+                          onChange={e => updateFile(p.key, { storeKey: e.target.value })}
+                          className={`w-full border rounded-lg px-2 py-1.5 text-xs font-medium focus:outline-none focus:border-orange-400 bg-white ${!p.storeKey ? "border-red-300 text-red-500" : "border-slate-200 text-slate-700"}`}
                         >
                           <option value="">— Select —</option>
-                          {stores.map(s => (
-                            <option key={s.storeCode} value={s.storeCode}>
-                              {s.storeName ? `${s.storeName} (${s.storeCode})` : s.storeCode}
+                          {stores.map((s, i) => (
+                            <option key={storeOptionKey(s) || `idx-${i}`} value={storeOptionKey(s)}>
+                              {storeOptionLabel(s)}
                             </option>
                           ))}
                         </select>
@@ -389,7 +408,7 @@ const ProjectUploadModal: React.FC<Props> = ({
           <p className="text-[11px] text-slate-400">
             {pending.length === 0
               ? "Add files using any method above"
-              : pending.some(p => !p.storeCode)
+              : pending.some(p => !p.storeKey)
                 ? "⚠ Assign a store to all files before uploading"
                 : `${pending.length} file${pending.length !== 1 ? "s" : ""} will be uploaded`}
           </p>

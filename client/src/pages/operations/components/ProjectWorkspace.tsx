@@ -2679,6 +2679,7 @@ const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
 
   // Stores for the upload modal (simplified shape)
   const modalStores = (data?.stores ?? []).map(s => ({
+    storeId: s.storeId,
     storeCode: s.storeCode,
     storeName: s.storeName,
   }));
