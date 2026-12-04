@@ -1120,27 +1120,26 @@ const dataUrlToBytes = (dataUrl: string): Uint8Array => {
     setBuilding(true);
     try {
       const blob = await buildInvoicePacketPdf(scope);
-      const url = URL.createObjectURL(blob);
+      if (!blob || blob.size === 0) {
+        throw new Error("The generated PDF was empty. Please check that the packet documents are loaded and try again.");
+      }
       const invSeq = extractInvoiceSequence(packet.invoice?.invoiceNumber);
       const poNum = extractPoNumber(packet.invoice?.poNumber || packet.estimate?.poNumber);
       const filename = scope === "invoice" ? `Inv_${invSeq}.pdf` : `Inv_${invSeq}_PO_${poNum}.pdf`;
+      const title = scope === "invoice" ? `Tax Invoice (${filename})` : `Invoice Packet (${filename})`;
 
-      // Pure direct DOM-triggered download via a.download with rel="noopener". Strictly NO window.open.
-      const a = document.createElement("a");
-      a.style.display = "none";
-      a.href = url;
-      a.download = filename;
-      a.rel = "noopener";
-      document.body.appendChild(a);
-      a.click();
-      window.setTimeout(() => {
-        if (a.parentNode) a.parentNode.removeChild(a);
-      }, 3000);
-
-      setGenerationNotice(`Downloaded ${filename} successfully.`);
-      window.setTimeout(() => {
-        URL.revokeObjectURL(url);
-      }, 60000);
+      // Show the compiled PDF in the in-app viewer (same flow as Print Packet).
+      // A direct anchor-click download after the long async PDF build can be
+      // treated as an untrusted gesture by the browser — Safari in particular
+      // then navigates to the blob: URL, producing a blank tab. The viewer
+      // modal always displays the real PDF and offers fresh-gesture
+      // Print / Download buttons.
+      if (viewerModal?.url) {
+        const staleUrl = viewerModal.url;
+        window.setTimeout(() => URL.revokeObjectURL(staleUrl), 1000);
+      }
+      setViewerModal({ url, blob, filename, title, scope });
+      setGenerationNotice(`Compiled ${filename}. Use the viewer controls to print or download.`);
     } catch (err: any) {
       console.error("[packet-pdf] Download error:", err);
       setGenerationError(err?.message || "PDF generation failed. Please try again.");
