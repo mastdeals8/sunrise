@@ -1138,6 +1138,7 @@ const dataUrlToBytes = (dataUrl: string): Uint8Array => {
         const staleUrl = viewerModal.url;
         window.setTimeout(() => URL.revokeObjectURL(staleUrl), 1000);
       }
+      const url = URL.createObjectURL(blob);
       setViewerModal({ url, blob, filename, title, scope });
       setGenerationNotice(`Compiled ${filename}. Use the viewer controls to print or download.`);
     } catch (err: any) {
