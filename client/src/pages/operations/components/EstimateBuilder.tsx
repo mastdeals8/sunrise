@@ -19,7 +19,6 @@ import { EstimateRevisionsModal } from "./EstimateRevisionsModal";
 import { CopyToStoresModal } from "./CopyToStoresModal";
 import { validateAbfrlEstimateCharges, type AbfrlChargeValidationResult } from "../utils/abfrlValidation";
 import { getEstimateScopedStores } from "../../../../../shared/storeScoping";
-import { evaluateInvoiceReadiness } from "../../../../../shared/invoiceReadiness";
 import { evaluateTransportCompliance } from "../../../../../shared/transportCompliance";
 import { getCombinedReadinessDisplay } from "../../../../../shared/combinedReadiness";
 
@@ -1129,7 +1128,8 @@ const EstimateBuilder: React.FC<EstimateBuilderProps> = (props) => {
   // Combined Invoice + Transport readiness: lazily hydrate the extra data the
   // two shared evaluators need (saved estimate items + transport receipt
   // documents) for invoice-ready ABLBL rows only, so the rest of the register
-  // pays nothing.
+  // pays nothing. Re-runs whenever the estimates list refreshes (every
+  // fetchData after an upload/delete), so badges never go stale.
   const [transportDataByEstimate, setTransportDataByEstimate] = React.useState<Record<number, { items: any[]; transportDocs: any[] }>>({});
   const combinedReadinessTargetIds = React.useMemo(() => {
     const ids = estimates
@@ -1140,24 +1140,24 @@ const EstimateBuilder: React.FC<EstimateBuilderProps> = (props) => {
   React.useEffect(() => {
     if (!combinedReadinessTargetIds) return;
     const ids = combinedReadinessTargetIds.split(",").map(Number);
-    const missing = ids.filter(id => !transportDataByEstimate[id]);
-    if (!missing.length) return;
     let cancelled = false;
     Promise.all([
-      fetchEstimateItemsBatch(token ?? null, missing),
-      fetchTransportReceiptDocsForEstimates(token ?? null, missing),
+      fetchEstimateItemsBatch(token ?? null, ids),
+      fetchTransportReceiptDocsForEstimates(token ?? null, ids),
     ]).then(([itemsByEst, transportDocs]) => {
       if (cancelled) return;
       setTransportDataByEstimate(prev => {
         const next = { ...prev };
-        for (const id of missing) {
+        for (const id of ids) {
           next[id] = { items: itemsByEst[id] || [], transportDocs: transportDocs.filter((d: any) => Number(d.estimateId || d.estimate_id) === id) };
         }
         return next;
       });
     }).catch(err => console.warn("Combined readiness data load failed:", err));
     return () => { cancelled = true; };
-  }, [combinedReadinessTargetIds, token, transportDataByEstimate]);
+    // `estimates` (reference) is the refresh trigger: every upload/delete/save
+    // elsewhere refetches it, and this revalidates the transport badge data.
+  }, [combinedReadinessTargetIds, token, estimates]);
 
   const getCombinedReadinessForEstimate = React.useCallback((e: any) => {
     const hydrated = transportDataByEstimate[Number(e.id)];
