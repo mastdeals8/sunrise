@@ -1307,6 +1307,56 @@ const EstimateBuilder: React.FC<EstimateBuilderProps> = (props) => {
     }
   };
 
+  const [bulkSubmitState, setBulkSubmitState] = React.useState<{ running: boolean; done: number; total: number } | null>(null);
+
+  const handleBulkMarkSubmitted = async () => {
+    const selected = estimates.filter((e: any) => selectedEstimateIds.has(e.id));
+    if (selected.length === 0 || bulkSubmitState?.running) return;
+    if (!confirm(`Mark ${selected.length} selected estimate${selected.length > 1 ? "s" : ""} as Submitted?\n\nThis records that the estimates have been sent to the customer: each eligible estimate will be moved out of the active register and archived, and its linked invoices marked as submitted. Estimates without an invoice, or already Submitted, will be skipped.`)) {
+      return;
+    }
+    setBulkSubmitState({ running: true, done: 0, total: selected.length });
+    const skipped: string[] = [];
+    const failed: string[] = [];
+    let succeeded = 0;
+
+    // Sequential, mirroring the single-estimate workflow (submitEstimate also
+    // updates linked invoices as a side effect).
+    for (const est of selected) {
+      const hasInvoice = invoices.some((i: any) =>
+        i.estimateId === est.id
+        && i.status !== "deleted"
+        && i.status !== "cancelled"
+      );
+      if (est.status === "archived" || est.status === "submitted") {
+        skipped.push(`${est.estimateNumber} — already Submitted`);
+      } else if (!hasInvoice) {
+        skipped.push(`${est.estimateNumber} — no invoice created yet`);
+      } else {
+        try {
+          await submitEstimate(token, est.id);
+          succeeded += 1;
+        } catch (err: any) {
+          failed.push(`${est.estimateNumber} — ${err?.message || "failed"}`);
+        }
+      }
+      setBulkSubmitState(prev => prev ? { ...prev, done: prev.done + 1 } : prev);
+    }
+
+    setBulkSubmitState(null);
+    handleClearSelection();
+    await fetchData?.();
+
+    const summary = `${succeeded} of ${selected.length} estimate${selected.length > 1 ? "s" : ""} marked as Submitted.`;
+    if (failed.length > 0) {
+      alert(`${summary}\n\nFailed:\n${failed.join("\n")}${skipped.length > 0 ? `\n\nSkipped:\n${skipped.join("\n")}` : ""}`);
+    } else if (skipped.length > 0) {
+      showSuccess?.(`${summary} Skipped: ${skipped.length} (${skipped.join("; ")})`);
+    } else {
+      showSuccess?.(summary);
+    }
+  };
+
   const handleUnarchiveEstimate = async (est: any) => {
     if (!confirm(`Restore estimate ${est.estimateNumber} to active register?`)) {
       return;
@@ -2073,6 +2123,16 @@ const EstimateBuilder: React.FC<EstimateBuilderProps> = (props) => {
                     >
                       <FileText className="w-3.5 h-3.5 text-slate-600" />
                       Print Combined PDF
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleBulkMarkSubmitted}
+                      disabled={bulkSubmitState?.running}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-purple-600 hover:bg-purple-700 text-white font-semibold rounded-lg shadow-xs transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                      title={bulkSubmitState?.running ? `Submitting… ${bulkSubmitState.done}/${bulkSubmitState.total}` : "Mark selected estimates as Submitted (requires an invoice on each; already-Submitted ones are skipped)"}
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      {bulkSubmitState?.running ? `Submitting ${bulkSubmitState.done}/${bulkSubmitState.total}…` : "Mark as Submitted"}
                     </button>
                     <button
                       type="button"
