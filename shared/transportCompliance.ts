@@ -300,6 +300,13 @@ export function evaluateTransportCompliance(
     // Match transport receipt for this store
     const cleanSc = st.storeCode ? st.storeCode.toLowerCase() : "";
     const matchingDoc = transportReceipts.find((d: any) => {
+      // Explicit multi-store association: metadata.storeIds is an array of
+      // store ids (a consolidated bill can cover several stores).
+      const metaIds = Array.isArray(d.metadata?.storeIds)
+        ? (d.metadata.storeIds as any[]).map((v: any) => Number(v)).filter((n: any) => Number.isFinite(n) && n > 0)
+        : [];
+      if (st.storeId && metaIds.includes(Number(st.storeId))) return true;
+
       const docSc = String(d.storeCode || d.store_code || d.metadata?.storeCode || "").trim().toLowerCase();
       const docSid = d.storeId || d.store_id || d.metadata?.storeId ? Number(d.storeId || d.store_id || d.metadata?.storeId) : null;
 
@@ -307,7 +314,7 @@ export function evaluateTransportCompliance(
       if (st.storeId && docSid && st.storeId === docSid) return true;
 
       // If project has only 1 store and doc is not tagged with a different store
-      if (storesToEvaluate.length === 1 && !docSc && !docSid) return true;
+      if (storesToEvaluate.length === 1 && !docSc && !docSid && metaIds.length === 0) return true;
 
       return false;
     });
