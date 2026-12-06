@@ -1599,8 +1599,14 @@ const ExecutionTab: React.FC<{
 interface PendingTransportReceipt {
   key: string;
   file: File;
+  storeKey: string; // option key of the assigned store ("" = unassigned)
   preview: string | null;
 }
+
+// A store's code can be NULL in the database; option values must be guaranteed
+// non-empty and unique, so fall back to the store's database id.
+const receiptStoreOptionKey = (s: { storeId: number | null; storeCode: string }): string =>
+  s.storeCode || (s.storeId != null ? `id:${s.storeId}` : "");
 
 const isSupportedTransportReceipt = (file: File) => {
   const extension = file.name.toLowerCase().split(".").pop() || "";
@@ -1626,6 +1632,9 @@ const DocumentsTab: React.FC<{
   const [receiptProgress, setReceiptProgress] = React.useState(0);
   const [receiptErrors, setReceiptErrors] = React.useState<string[]>([]);
   const [receiptZoneActive, setReceiptZoneActive] = React.useState(false);
+  const [assigningDoc, setAssigningDoc] = React.useState<ExecDoc | null>(null);
+  const [assignStoreKey, setAssignStoreKey] = React.useState("");
+  const [assignSaving, setAssignSaving] = React.useState(false);
   const receiptInputRef = React.useRef<HTMLInputElement>(null);
   const receiptCameraInputRef = React.useRef<HTMLInputElement>(null);
   const receiptZoneRef = React.useRef<HTMLDivElement>(null);
@@ -1693,10 +1702,14 @@ const DocumentsTab: React.FC<{
       }).map(file => ({
         key: `${file.name}-${file.size}-${file.lastModified}-${Math.random()}`,
         file,
+        storeKey:
+          scopedStores.length === 1
+            ? receiptStoreOptionKey(scopedStores[0])
+            : "",
         preview: URL.createObjectURL(file),
       }))];
     });
-  }, [transportDocs]);
+  }, [transportDocs, scopedStores]);
 
   const removePendingReceipt = (key: string) => {
     setPendingReceipts(current => {
@@ -1708,29 +1721,37 @@ const DocumentsTab: React.FC<{
 
   const uploadTransportReceipts = async () => {
     if (pendingReceipts.length === 0) return;
+    if (pendingReceipts.some(item => !item.storeKey)) {
+      setReceiptErrors(["Assign a store to every receipt before uploading — a receipt must count against exactly one store."]);
+      return;
+    }
     setUploading(true);
     setReceiptErrors([]);
     setReceiptProgress(0);
     const errors: string[] = [];
 
     for (let index = 0; index < pendingReceipts.length; index += 1) {
-      const { file } = pendingReceipts[index];
+      const { file, storeKey } = pendingReceipts[index];
+      const store = scopedStores.find(s => receiptStoreOptionKey(s) === storeKey);
+      if (!store) {
+        errors.push(`${file.name}: no valid store assigned.`);
+        continue;
+      }
       try {
         const meta = {
-          ...(scopedStores.length === 1 && scopedStores[0]?.storeCode ? {
-            storeCode: scopedStores[0].storeCode,
-            storeId: scopedStores[0].storeId ?? null,
-            storeName: scopedStores[0].storeName ?? "",
-          } : {}),
+          storeId: store.storeId,
+          ...(store.storeCode ? { storeCode: store.storeCode } : {}),
+          storeName: store.storeName ?? "",
         };
 
         if (isBoltMode) {
           const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
-          const storagePath = `estimate-${estimate.id}/transport/${Date.now()}-${safeName}`;
+          const pathSegment = (store.storeCode || (store.storeId != null ? `store-${store.storeId}` : "")).replace(/[^a-zA-Z0-9_-]/g, "-");
+          const storagePath = `estimate-${estimate.id}/transport/${pathSegment}/${Date.now()}-${safeName}`;
           const { storagePath: saved } = await uploadToStorage("execution-documents", storagePath, file);
           await registerExecutionDocument(token, {
             estimateId: estimate.id,
-            storeCode: scopedStores.length === 1 ? scopedStores[0]?.storeCode || "" : "",
+            storeCode: store.storeCode || "",
             documentType: "transport_receipt",
             filePath: saved,
             originalFileName: file.name,
@@ -1743,9 +1764,7 @@ const DocumentsTab: React.FC<{
         } else {
           const fd = new FormData();
           fd.append("file", file);
-          if (scopedStores.length === 1 && scopedStores[0]?.storeCode) {
-            fd.append("storeCode", scopedStores[0].storeCode);
-          }
+          if (store.storeCode) fd.append("storeCode", store.storeCode);
           fd.append("metadata", JSON.stringify(meta));
           const res = await fetch(`/api/projects/${estimate.id}/transport-receipt`, {
             method: "POST",
@@ -1767,6 +1786,35 @@ const DocumentsTab: React.FC<{
     setUploading(false);
     setReceiptErrors(errors);
     onRefresh();
+  };
+
+  const saveStoreAssignment = async () => {
+    if (!assigningDoc) return;
+    const store = scopedStores.find(s => receiptStoreOptionKey(s) === assignStoreKey);
+    if (!store) {
+      setReceiptErrors(["Select a valid store to assign."]);
+      return;
+    }
+    setAssignSaving(true);
+    try {
+      const existingMeta = (assigningDoc.metadata && typeof assigningDoc.metadata === "object") ? assigningDoc.metadata : {};
+      await updateExecutionDocumentMetadata(token, Number(assigningDoc.id), {
+        storeCode: store.storeCode || "",
+        metadata: {
+          ...existingMeta,
+          storeId: store.storeId,
+          ...(store.storeCode ? { storeCode: store.storeCode } : {}),
+          storeName: store.storeName ?? "",
+        },
+      });
+      setAssigningDoc(null);
+      setAssignStoreKey("");
+      onRefresh();
+    } catch (e: any) {
+      setReceiptErrors([e?.message || "Failed to assign store."]);
+    } finally {
+      setAssignSaving(false);
+    }
   };
 
   const uploadExtra = async (file: File) => {
@@ -2006,11 +2054,30 @@ const DocumentsTab: React.FC<{
                       <FileText className="w-5 h-5 text-slate-400" />
                     )}
                   </div>
-                  <span className="text-xs font-semibold text-slate-700 truncate flex-1" title={item.file.name}>{item.file.name}</span>
+                  <div className="flex-1 min-w-0 space-y-1">
+                    <span className="text-xs font-semibold text-slate-700 truncate block" title={item.file.name}>{item.file.name}</span>
+                    <select
+                      value={item.storeKey}
+                      onChange={e => setPendingReceipts(current => current.map(entry => entry.key === item.key ? { ...entry, storeKey: e.target.value } : entry))}
+                      className={`w-full border rounded px-2 py-1 text-[11px] font-medium focus:outline-none bg-white ${item.storeKey ? "border-slate-200 text-slate-700" : "border-red-300 text-red-600"}`}
+                    >
+                      <option value="">— Assign store —</option>
+                      {scopedStores.map(s => (
+                        <option key={receiptStoreOptionKey(s) || `idx-${s.storeId ?? s.storeName}`} value={receiptStoreOptionKey(s)}>
+                          {s.storeName}{s.storeCode ? ` (${s.storeCode})` : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                   <button type="button" disabled={uploading} onClick={() => removePendingReceipt(item.key)} className="p-1 text-red-400 hover:text-red-600 disabled:opacity-50" title="Remove from upload queue"><X className="w-3.5 h-3.5" /></button>
                 </div>
               ))}
             </div>
+            {pendingReceipts.some(item => !item.storeKey) && (
+              <p className="text-[11px] text-rose-600 font-semibold">
+                Assign a store to every receipt before uploading — a receipt counts against exactly one store.
+              </p>
+            )}
           </div>
         )}
         {receiptErrors.length > 0 && (
@@ -2020,17 +2087,95 @@ const DocumentsTab: React.FC<{
         )}
         {transportDocs.length > 0 ? (
           <div className="mt-5 space-y-1.5">
-            {transportDocs.map(doc => (
-              <DocRow
-                key={doc.id}
-                doc={doc}
-                token={token}
-                onDelete={deleteDoc}
-              />
-            ))}
+            {transportDocs.map(doc => {
+              const docStoreId = doc.metadata?.storeId != null ? Number(doc.metadata.storeId) : null;
+              const docStoreCode = String(doc.storeCode || doc.metadata?.storeCode || "").trim();
+              const taggedStore = scopedStores.find(s =>
+                (docStoreId != null && s.storeId === docStoreId) ||
+                (docStoreCode && s.storeCode && s.storeCode.toLowerCase() === docStoreCode.toLowerCase())
+              );
+              const isUntagged = !docStoreId && !docStoreCode;
+              return (
+                <div key={doc.id}>
+                  <DocRow
+                    doc={doc}
+                    token={token}
+                    onDelete={deleteDoc}
+                    classificationBadge={
+                      taggedStore ? (
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200 shrink-0" title="Store this receipt counts against">
+                          {taggedStore.storeName}{taggedStore.storeCode ? ` (${taggedStore.storeCode})` : ""}
+                        </span>
+                      ) : isUntagged ? (
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-300 shrink-0" title="This receipt is not counted against any store yet">
+                          No store assigned
+                        </span>
+                      ) : undefined
+                    }
+                    classificationAction={
+                      isUntagged ? (
+                        <button
+                          type="button"
+                          onClick={() => { setAssigningDoc(doc); setAssignStoreKey(""); }}
+                          className="px-2 py-1 rounded border text-[10px] font-bold bg-blue-50 border-blue-200 text-blue-700 hover:bg-blue-100 shrink-0"
+                        >
+                          Assign store
+                        </button>
+                      ) : undefined
+                    }
+                  />
+                </div>
+              );
+            })}
           </div>
         ) : (
           <p className="text-xs text-slate-400 py-3">No transport receipts uploaded. Upload courier receipts, LR copies, or dispatch proofs here.</p>
+        )}
+
+        {assigningDoc && (
+          <div className="fixed inset-0 z-[300] flex items-center justify-center bg-black/50 backdrop-blur-sm px-4" onClick={e => { if (e.target === e.currentTarget) setAssigningDoc(null); }}>
+            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md p-6">
+              <h3 className="text-sm font-black text-slate-900 mb-1">Assign store to receipt</h3>
+              <p className="text-xs text-slate-500 mb-4 truncate" title={assigningDoc.originalFileName || ""}>
+                {assigningDoc.originalFileName || "Receipt"}
+              </p>
+              <label className="block text-[11px] font-black uppercase tracking-wider text-slate-500 mb-1">Store</label>
+              <select
+                value={assignStoreKey}
+                onChange={e => setAssignStoreKey(e.target.value)}
+                className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs font-medium text-slate-700 focus:outline-none focus:border-blue-400 bg-white mb-4"
+              >
+                <option value="">— Select Store —</option>
+                {scopedStores.map(s => (
+                  <option key={receiptStoreOptionKey(s) || `idx-${s.storeId ?? s.storeName}`} value={receiptStoreOptionKey(s)}>
+                    {s.storeName}{s.storeCode ? ` (${s.storeCode})` : ""}
+                  </option>
+                ))}
+              </select>
+              <p className="text-[11px] text-slate-400 mb-4">
+                The receipt will count only against this store's transport requirement.
+              </p>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setAssigningDoc(null)}
+                  disabled={assignSaving}
+                  className="px-4 py-2 rounded-lg border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={saveStoreAssignment}
+                  disabled={!assignStoreKey || assignSaving}
+                  title={!assignStoreKey ? "Select a store first" : undefined}
+                  className="px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-bold hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  {assignSaving ? "Saving…" : "Assign"}
+                </button>
+              </div>
+            </div>
+          </div>
         )}
       </div>
 
