@@ -333,7 +333,7 @@ const InvoiceLedgerPanel: React.FC<InvoiceLedgerPanelProps> = ({
       </div>
 
       <div className="border-b border-slate-200 flex gap-0 overflow-x-auto">
-        {(["packets", "ledger", "clients"] as const).map(tab => (
+        {(["ledger", "packets", "clients"] as const).map(tab => (
           <button
             key={tab}
             onClick={() => setInvoiceSubTab(tab)}

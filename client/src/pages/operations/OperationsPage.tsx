@@ -209,7 +209,7 @@ const OperationsPage: React.FC<OperationsPageProps> = ({ focusTab, focusTitle, f
   const [activeLedgerClientId, setActiveLedgerClientId] = useState<number | null>(null);
   const [clientStatement, setClientStatement] = useState<ClientStatementItem[]>([]);
   const [statementLoading, setStatementLoading] = useState(false);
-  const [invoiceSubTab, setInvoiceSubTab] = useState<"packets" | "ledger" | "clients">("packets");
+  const [invoiceSubTab, setInvoiceSubTab] = useState<"packets" | "ledger" | "clients">("ledger");
 
   // Record Payment Dialog
   const [showRecordPayment, setShowRecordPayment] = useState(false);
